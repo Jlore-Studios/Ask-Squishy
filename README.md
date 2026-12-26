@@ -4,9 +4,9 @@
 server: no web calls and no outside computer. It is the brain of Squishy, a jelly blob in a Roblox game.
 The game itself is not in this repository.
 
-Work in progress. It answers correctly in Roblox Studio, but slowly: about 2 seconds a word-piece on the
-PC it was made on, because Roblox has machine code (`--!native`) switched off at the moment. Speed on
-live servers has not been measured yet.
+Work in progress. It answers correctly on a real Roblox server, but slowly: about 2.2 to 2.5 seconds a
+word-piece (2026-12-26), because Roblox has machine code (`--!native`) switched off at the moment. It is
+ready 22 seconds after the server starts and uses about 3.3 GB of memory.
 
 ## How it works
 
@@ -16,13 +16,15 @@ Everything that runs in Roblox is in `src/server/Model`.
 - `Engine`: the 24 layers. 18 use gated linear attention (Gated DeltaNet), 6 use full attention.
 - `Kernel`: the matrix multiplication. Weights are whole numbers from -31 to 31. Three rows are packed
   into one 64-bit number, so one multiplication does three, exactly.
-- `Worker`: up to 3 Actors share the work and swap results through a SharedTable.
+- `Worker`: several Actors share the work and swap results through a SharedTable.
+- `Cores`: measures how many workers the server really runs at once. A live server for 4 people ran 2;
+  with more than that, they wait for each other.
 - `Loader`, `Store`, `Fetch`: read the weights, from the place or from private model assets.
 - `Brain`: what a game calls. It queues questions, remembers conversations and streams the answer.
 
 ```lua
 local Brain = require(game.ServerScriptService.Model.Brain)
-Brain.start({ weights = game.ServerStorage.Weights, workers = 3, slice = 0.012 })
+Brain.start({ weights = game.ServerStorage.Weights, workers = 4, slice = 0.012 }) -- 4 at most
 Brain.ask({ base = "chat", text = "Why is the sky blue?", max = 60, onDone = function(r) print(r.text) end })
 ```
 

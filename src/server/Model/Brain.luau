@@ -6,6 +6,7 @@ local Registry = game:GetService("SharedTableRegistry")
 local ServerScriptService = game:GetService("ServerScriptService")
 local Tokenizer = require(script.Parent.Tokenizer)
 local Store = require(script.Parent.Store)
+local Cores = require(script.Parent.Cores)
 
 local Brain = {}
 Brain.ready = false
@@ -37,7 +38,7 @@ end
 local function begin(count: number, weights: Folder, slice: number): (boolean, string?)
 	for _, a in actors do a:Destroy() end
 	actors, events = {}, {}
-	st = SharedTable.new({ met = 0, pause = 0, written = 0, halt = 0, cancel = 0, dead = false, loaded = 0 })
+	st = SharedTable.new({ met = 0, pause = 0, written = 0, halt = 0, cancel = 0, dead = false, loaded = 0, waits = 0 })
 	local name = "Brain" .. HttpService:GenerateGUID(false)
 	Registry:SetSharedTable(name, st)
 	for id = 1, count do
@@ -84,7 +85,7 @@ local function send(job: any): any
 	if events.failed then return { reason = "failed", text = "" } end
 	local r = events.done[1]
 	while shown < st.written do shown += 1; table.insert(ids, st["w" .. shown % 512]) end
-	r.text = tok:decode(ids)
+	r.text, r.waits = tok:decode(ids), st.waits
 	return r
 end
 
@@ -94,7 +95,8 @@ function Brain.start(options: { weights: Folder, workers: number, slice: number 
 	local words, at = Store.open(options.weights)(man.words.offset, man.words.bytes)
 	assert(at == 0)
 	tok = Tokenizer.new(words, man.special)
-	local count = options.workers
+	local count = Cores.count(options.workers) -- `workers` is the most to use
+	Brain.workers = count
 	while true do
 		local ok, e = begin(count, options.weights, options.slice)
 		if ok then break end

@@ -27,10 +27,17 @@ local function meet()
 	local want = round * count
 	SharedTable.increment(st, "met", 1)
 	if st.met < want then
-		local give = clock() + 8
+		local t = clock()
+		local give, step = t + 40, t + 0.25
 		while st.met < want do
 			if st.dead then error("another worker stopped") end
-			if clock() > give then st.dead = true; error("the workers do not run at the same time") end
+			local now = clock()
+			if now > step then -- the others aren't running: end the frame, so that they get their turn
+				if now > give then st.dead = true; error("the workers do not run at the same time") end
+				SharedTable.increment(st, "waits", 1)
+				task.wait()
+				step = clock() + 0.25
+			end
 		end
 	end
 end
