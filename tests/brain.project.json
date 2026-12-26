@@ -1,0 +1,1 @@
+{"name":"BrainTest","tree":{"$className":"DataModel","ServerStorage":{"Weights":{"$path":"../build/weights.rbxm"}},"ServerScriptService":{"Model":{"$path":"../src/server/Model"},"BrainTest":{"$path":"BrainTest.server.luau"}}}}

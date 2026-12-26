@@ -1,0 +1,6 @@
+/model/
+/build/
+.venv*/
+__pycache__/
+*.rbxl
+*.rbxl.lock

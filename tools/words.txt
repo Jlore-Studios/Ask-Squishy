@@ -1,0 +1,14 @@
+assistant system user Squishy squishy Roblox roblox Luau Robux obby Obby noob lava Lava checkpoint Checkpoint leaderboard Leaderboard leaderstats tycoon simulator
+dinosaur dinosaurs volcano volcanoes unicorn unicorns dragon dragons skeleton zombie zombies pirate pirates ninja wizard witch mermaid robot robots rocket rockets spaceship astronaut planet planets galaxy
+penguin penguins elephant giraffe dolphin octopus jellyfish butterfly caterpillar spider spiders hamster kitten puppy bunny turtle hedgehog raccoon flamingo koala panda pandas kangaroo crocodile
+pizza pancake pancakes cupcake donut donuts burger spaghetti broccoli strawberry strawberries banana bananas watermelon chocolate cookie cookies marshmallow popcorn sandwich dumpling lemonade
+gravity oxygen carbon photosynthesis chlorophyll sunlight atmosphere scattering scattered wavelength wavelengths molecules particles temperature earthquake hurricane tornado rainbow thunder lightning
+Jupiter Saturn Mercury Venus Neptune Uranus Mars Pluto Shakespeare Einstein Newton Tokyo London Paris Egypt Japan China India Africa Australia America Europe Antarctica
+wobble wobbly bouncy jiggle jiggly giggle giggles hug hugs friend friends friendly happy sad angry scared sleepy silly funny awesome amazing fantastic beautiful gorgeous
+castle tower bridge treehouse playground rollercoaster trampoline maze adventure treasure island jungle desert ocean mountain waterfall staircase
+workspace Workspace Instance Part Parent Name Size Position Anchored CanCollide Transparency Color Color3 fromRGB BrickColor Material Neon Vector3 CFrame Angles Touched Connect Humanoid WalkSpeed JumpPower Health
+Players LocalPlayer Character PlayerAdded GetChildren FindFirstChild WaitForChild Destroy Clone TextLabel Text SurfaceGui BillboardGui ProximityPrompt ClickDetector MouseClick PointLight Sparkles Fire Smoke
+Orientation Rotation Velocity AssemblyLinearVelocity TweenService RunService Heartbeat Enum SmoothPlastic Grass Wood Plastic Ice Glass Brick Ball Cylinder Block Shape PartType
+function local then elseif return while repeat until break continue print wait spawn delay math random floor huge clamp string format table insert remove ipairs pairs task true false nil
+coins Coins score Score points Points timer Timer players player spinning falling floating moving platform platforms
+Romeo Juliet playwright absorbing absorbs shines Hamlet Macbeth poem novel author painter Mona Lisa Leonardo Picasso Beethoven Mozart
