@@ -65,6 +65,9 @@ local function begin(count: number, weights: Folder, slice: number): (boolean, s
 end
 
 local function send(job: any): any
+	local c = job.conversation and conversations[job.conversation]
+	job.fresh = not c or c.base ~= job.base or c.position > man.states[job.base].pos + 700
+	job.tokens = tok:user(job.text, not job.fresh)
 	nextId += 1
 	job.id = nextId
 	job.stop, job.stop2 = man.special.im_end, man.special.end_of_text
@@ -89,6 +92,24 @@ local function send(job: any): any
 	return r
 end
 
+-- Questions nobody waits for any more leave the queue at once, also while it still loads.
+task.spawn(function()
+	while true do
+		for i = #waiting, 1, -1 do
+			local job = waiting[i]
+			if job.cancelled and job.cancelled() then table.remove(waiting, i); task.spawn(job.onDone, { reason = "cancelled", text = "" }) end
+		end
+		task.wait(0.2)
+	end
+end)
+-- It can't answer any more: everyone still waiting is told.
+function Brain.sleep(status: string)
+	Brain.ready, Brain.status = false, status
+	local left = waiting
+	waiting = {}
+	for _, job in left do task.spawn(job.onDone, { reason = "failed", text = "" }) end
+end
+
 -- The model file also holds its memory after reading each set of instructions.
 function Brain.start(options: { weights: Folder, workers: number, slice: number })
 	man = Store.index(options.weights)
@@ -101,7 +122,7 @@ function Brain.start(options: { weights: Folder, workers: number, slice: number 
 		local ok, e = begin(count, options.weights, options.slice)
 		if ok then break end
 		warn("[Brain] could not run with", count, "workers:", e)
-		if count == 1 then Brain.status = "Asleep (it could not start)"; return false end
+		if count == 1 then Brain.sleep("Asleep (it could not start)"); return false end
 		count -= 1
 	end
 	Brain.ready, Brain.status, Brain.workers = true, "Awake", count
@@ -115,24 +136,19 @@ function Brain.start(options: { weights: Folder, workers: number, slice: number 
 				current = nil
 				if job.conversation and r.position then conversations[job.conversation] = { base = job.base, position = r.position } end
 				task.spawn(job.onDone, r)
-				if r.reason == "failed" then Brain.ready, Brain.status = false, "Asleep (it stopped)" end
+				if r.reason == "failed" then Brain.sleep("Asleep (it stopped)") end
 			else
 				task.wait()
 			end
 		end
-		for _, job in waiting do task.spawn(job.onDone, { reason = "failed", text = "" }) end
-		waiting = {}
 	end)
 	return true
 end
 
 export type Ask = { base: string, text: string, conversation: string?, max: number, temperature: number?, topP: number?, presence: number?, seed: number?, onText: ((string) -> ())?, onStart: (() -> ())?, onDone: (any) -> (), cancelled: (() -> boolean)? }
--- Puts a question in the queue; returns how many are ahead of it.
+-- Puts a question in the queue, also before the model is awake; returns how many are ahead of it.
 function Brain.ask(a: Ask): number
 	local job = table.clone(a) :: any
-	local c = a.conversation and conversations[a.conversation]
-	job.fresh = not c or c.base ~= a.base or c.position > man.states[a.base].pos + 700
-	job.tokens = tok:user(a.text, not job.fresh)
 	table.insert(waiting, job)
 	return #waiting - 1 + (if current then 1 else 0)
 end

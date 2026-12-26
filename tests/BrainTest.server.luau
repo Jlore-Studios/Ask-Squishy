@@ -12,3 +12,18 @@ for _, q in { "What is your name?", "Why is the sky blue?", "Who wrote Romeo and
 	while not done do task.wait() end
 end
 print("BRAIN finished; server memory", math.floor(game:GetService("Stats"):GetTotalMemoryUsageMb()), "MB")
+-- a question stopped while it is read must end soon and leave the chat's memory as it was
+local function one(text: string, stopAfter: number?): any
+	local r, a = nil, os.clock()
+	Brain.ask({ base = "chat", text = text, conversation = "stop", max = 30, temperature = 0, cancelled = function() return stopAfter ~= nil and os.clock() - a > stopAfter end, onDone = function(x) r = x end })
+	while not r do task.wait() end
+	r.took = os.clock() - a
+	return r
+end
+one("My cat is called Biscuit.")
+local straight = one("What is my cat called?").text
+Brain.forget("stop")
+one("My cat is called Biscuit.")
+local halted = one("Please tell me a very long story about a dragon, a castle, a river and a brave little mouse.", 0.5)
+local after = one("What is my cat called?").text
+print("BRAIN stopped:", halted.reason, halted.text == "", string.format("%.1f s", halted.took), "| same answer after a stop:", straight == after, "|", straight, "|", after)

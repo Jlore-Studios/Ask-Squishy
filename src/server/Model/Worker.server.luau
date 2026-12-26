@@ -80,7 +80,8 @@ end
 local function run(job: any)
 	local state
 	if job.conversation and states[job.conversation] and not job.fresh then
-		state = states[job.conversation]
+		state = engine:copy(states[job.conversation]) -- a copy, so a question stopped halfway leaves no trace
+		state.pending = states[job.conversation].pending
 	else
 		state = if job.base then engine:copy(states[job.base]) else engine:state()
 	end
@@ -95,7 +96,19 @@ local function run(job: any)
 		if state.pending ~= job.stop then table.insert(tokens, 2, job.stop) end
 		state.pending = nil
 	end
-	for i, t in tokens do engine:step(state, t, i == #tokens and job.max > 0) end
+	for i, t in tokens do
+		if id == 1 and st.cancel == job.id then st.halt = -i end
+		comm.swap(buffer.create(4), table.create(count * 2, 0)) -- so all workers stop at the same word
+		if st.halt == -i then stopped = true; break end
+		engine:step(state, t, i == #tokens and job.max > 0)
+	end
+	if stopped then
+		meet()
+		if id == 1 then st.halt = 0 end -- only now has every worker seen it
+		task.synchronize()
+		if id == 1 then out:Fire("done", { id = job.id, reason = "cancelled", read = 0, made = 0, reading = clock() - t0, writing = 0 }) end
+		return
+	end
 	local t1 = clock()
 	local made, seen, rng = 0, {}, Random.new(job.seed or 1)
 	local reason = "length"
@@ -131,8 +144,8 @@ local function run(job: any)
 	local t2 = clock()
 	if job.conversation then states[job.conversation] = state end
 	if job.save then states[job.save] = state end
-	if id == 1 then st.halt = 0 end
 	meet()
+	if id == 1 then st.halt = 0 end
 	task.synchronize()
 	if id == 1 then
 		out:Fire("done", { id = job.id, reason = reason, read = #tokens, made = made, reading = t1 - t0, writing = t2 - t1, position = state.pos })
