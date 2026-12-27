@@ -1,11 +1,28 @@
--- ns a weight for the matrix kernel, with and without machine code
-local fs, luau = require("@lune/fs"), require("@lune/luau")
-for _, native in { true, false } do
-	local K = luau.load(luau.compile(fs.readFile("src/server/Model/Kernel.luau"), { optimizationLevel = 2, debugLevel = 1 }), { codegenEnabled = native })()
-	local cols, blocks = 1024, 64; local w, s = buffer.create(blocks * cols * 32), buffer.create(blocks * (cols / 32) * 48)
-	for i = 0, blocks * cols * 4 - 1 do buffer.writef64(w, i * 8, (i % 31) * 4294967297) end
-	local x = buffer.create(4096); for i = 0, 1023 do buffer.writef32(x, i * 4, math.sin(i)) end
-	local xi, xs, out, r = buffer.create(8192), {}, buffer.create(blocks * 48), {}; K.round(x, 1024, xi, xs)
-	for t = 1, 4 do local a = os.clock(); for i = 1, 10 do K.mul({ w = w, s = s, cols = cols, lo = 0, hi = blocks }, xi, xs, out, 0) end; table.insert(r, string.format("%.2f", (os.clock() - a) / 10 / (blocks * 12 * cols) * 1e9)) end
-	print(if native then "machine code:" else "interpreted:", table.concat(r, " "))
+-- Old and new engine side by side without machine code (as on Roblox now), step by step in turns, so that a busy
+-- PC slows both. Only a sixth of the rows: this times the work, the answers are checked by tests/engine.luau.
+local H = require("./harness")
+local PART, STEPS = 6, 4
+local function make(kernel: any)
+	local spent, count = {}, {}
+	local timed = setmetatable({}, { __index = kernel })
+	for _, name in { "mul", "round" } do
+		timed[name] = function(...) local t = os.clock(); kernel[name](...); spent[name] = (spent[name] or 0) + os.clock() - t end
+	end
+	-- worker 1 of PART: everything it doesn't get from the others stays zero
+	local e = H.Engine.new(H.Loader.source(H.man, H.file(), function() end), { id = 1, count = PART, swap = function() end }, timed)
+	return { e = e, s = e:state(), spent = spent, all = 0 }
 end
+local list = { old = make(H.Kernel), new = make(H.Columns) }
+for i = 1, STEPS + 1 do
+	for _, name in { "old", "new" } do
+		local x = list[name]
+		if i == 2 then x.all = 0; table.clear(x.spent) end -- the first one warms up
+		local t = os.clock(); x.e:step(x.s, 10 + i, true); x.all += os.clock() - t
+	end
+end
+for _, name in { "old", "new" } do
+	local x = list[name]
+	local k = PART / STEPS
+	print(string.format("%s: %.2f s of one core a word-piece: multiplying %.2f, rounding %.2f, the rest %.2f", name, x.all * k, x.spent.mul * k, x.spent.round * k, (x.all - x.spent.mul - x.spent.round) * k))
+end
+print(string.format("%.2f times as fast", list.old.all / list.new.all))

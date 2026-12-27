@@ -34,6 +34,19 @@ function Loader.source(man: any, read: (number, number) -> (buffer, number), res
 		end
 		rest()
 	end
+	function source.raw(t: any, lo: number, hi: number, each: (number, number, buffer, number, number) -> (), scales: (number, buffer, number) -> ())
+		local perBlock, perScales = t.cols * 9, t.cols // man.group * 24
+		local step = math.max(1, PIECE // perBlock // 4) -- small bites: without machine code each takes a while
+		for block = lo, hi - 1, step do
+			local n = math.min(step, hi - block)
+			local b, o = read(t.offset + block * perBlock, n * perBlock)
+			each(block, n, b, o, perBlock)
+			rest()
+		end
+		local b, o = read(t.scales + lo * perScales, (hi - lo) * perScales)
+		for i = 0, hi - lo - 1 do scales(lo + i, b, o + i * perScales) end
+		rest()
+	end
 	return source
 end
 

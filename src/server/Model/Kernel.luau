@@ -25,8 +25,18 @@ function Kernel.expand(src: buffer, so: number, dst: buffer, at: number, count: 
 	end
 end
 
+function Kernel.matrix(source: any, name: string, lo: number, hi: number): Matrix
+	local t = source.tensors[name]
+	local w, s = buffer.create((hi - lo) * t.cols * 32), buffer.create((hi - lo) * (t.cols // 32) * 48)
+	source.fill(t, lo, hi, w, s, Kernel.expand)
+	return { rows = t.rows, cols = t.cols, blocks = t.blocks, lo = lo, hi = hi, w = w, s = s } :: any
+end
+export type Input = { xi: buffer, xs: { number } }
+function Kernel.input(most: number): Input return { xi = buffer.create(most * 8), xs = table.create(most // 32, 0) } end
+
 -- Rounds x to +-63 in groups of 32; xi gets the whole numbers, xs the group scales.
-function Kernel.round(x: buffer, n: number, xi: buffer, xs: { number })
+function Kernel.round(x: buffer, n: number, input: Input)
+	local xi, xs = input.xi, input.xs
 	for g = 0, n // 32 - 1 do
 		local o, top = g * 128, 1e-9
 		for i = o, o + 124, 4 do
@@ -42,8 +52,9 @@ function Kernel.round(x: buffer, n: number, xi: buffer, xs: { number })
 end
 
 -- Writes rows lo*12 .. hi*12-1 of m * x into dst (f32), starting at byte `at` for row 0.
-function Kernel.mul(m: Matrix, xi: buffer, xs: { number }, dst: buffer, at: number)
+function Kernel.mul(m: Matrix, input: Input, dst: buffer, at: number)
 	local w, s, groups = m.w, m.s, m.cols // 32
+	local xi, xs = input.xi, input.xs
 	local o, so, d = 0, 0, at + m.lo * 48
 	for _ = m.lo, m.hi - 1 do
 		local r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11 = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0

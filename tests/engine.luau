@@ -4,7 +4,7 @@ local E = serde.decode("json", fs.readFile("build/ref/expect.json")); local ref 
 local V, worst, same, t0 = H.man.vocab, 0, 0, os.clock()
 H.workers(count, H.file(), function(e, id)
 	if id == 1 then print(string.format("loaded in %.1f s", os.clock() - t0)) end
-	local s = e:state(); local t1, sum, n = os.clock(), 0, 0
+	e.exact = true; local s = e:state(); local t1, sum, n = os.clock(), 0, 0
 	for i = 1, steps do
 		e:step(s, E.prompt[i], true)
 		for v = e.words.lo * 12, math.min(e.words.hi * 12, V) - 1 do local d = math.abs(buffer.readf32(e.logits, v * 4) - buffer.readf32(ref, ((i - 1) * V + v) * 4)); sum += d; n += 1; if d > worst then worst = d end end

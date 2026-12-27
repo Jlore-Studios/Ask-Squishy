@@ -86,10 +86,14 @@ function Tokenizer.system(self: Tokenizer, text: string): { number }
 	table.insert(ids, sp.im_end); self:encode("\n", ids)
 	return ids
 end
-function Tokenizer.user(self: Tokenizer, text: string, later: boolean?): { number }
+-- What stands before every question. It is always the same, so it is read ahead of time.
+function Tokenizer.head(self: Tokenizer): { number }
+	local ids = { self.special.im_start }
+	return self:encode("user\n", ids)
+end
+function Tokenizer.user(self: Tokenizer, text: string): { number } -- comes after head()
 	local sp, ids = self.special, {}
-	if later then self:encode("\n", ids) end -- after the previous answer's end mark
-	table.insert(ids, sp.im_start); self:encode("user\n" .. text, ids)
+	self:encode(text, ids)
 	table.insert(ids, sp.im_end); self:encode("\n", ids)
 	table.insert(ids, sp.im_start); self:encode("assistant\n", ids)
 	table.insert(ids, sp.think); self:encode("\n\n", ids)

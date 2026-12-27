@@ -4,9 +4,10 @@
 server: no web calls and no outside computer. It is the brain of Squishy, a jelly blob in a Roblox game.
 The game itself is not in this repository.
 
-Work in progress. It answers correctly on a real Roblox server, but slowly: about 2.2 to 2.5 seconds a
-word-piece (2026-12-26), because Roblox has machine code (`--!native`) switched off at the moment. It is
-ready 22 seconds after the server starts and uses about 3.3 GB of memory.
+Work in progress. It answers correctly on a real Roblox server, but slowly: 2.0 to 2.5 seconds a
+word-piece (2026-12-26), because Roblox has machine code (`--!native`) switched off at the moment. The new loop of
+2026-12-27 is 2.3 times faster in Studio and not yet measured on a live server. It is ready about 22 seconds after
+the server starts and used about 3.3 GB of memory with the old loop.
 
 ## How it works
 
@@ -15,7 +16,8 @@ Everything that runs in Roblox is in `src/server/Model`.
 - `Tokenizer`: text to word-pieces and back.
 - `Engine`: the 24 layers. 18 use gated linear attention (Gated DeltaNet), 6 use full attention.
 - `Kernel`: the matrix multiplication. Weights are whole numbers from -31 to 31. Three rows are packed
-  into one 64-bit number, so one multiplication does three, exactly.
+  into one 64-bit number, so one multiplication does three, exactly. The faster one with machine code.
+- `Columns`: the same for servers without machine code, written by `tools/columns.py`. See Speed.
 - `Worker`: several Actors share the work and swap results through a SharedTable.
 - `Cores`: measures how many workers the server really runs at once. A live server for 4 people ran 2;
   with more than that, they wait for each other.
@@ -24,11 +26,54 @@ Everything that runs in Roblox is in `src/server/Model`.
 
 ```lua
 local Brain = require(game.ServerScriptService.Model.Brain)
-Brain.start({ weights = game.ServerStorage.Weights, workers = 4, slice = 0.012 }) -- 4 at most
+Brain.start({ weights = game.ServerStorage.Weights, workers = 4, slice = 0.045 }) -- 4 at most
 Brain.ask({ base = "chat", text = "Why is the sky blue?", max = 60, onDone = function(r) print(r.text) end })
 ```
 
 If you show answers to players, filter them with `TextService` and follow Roblox's rules for AI chat.
+
+## Speed, and why not 100 times
+
+Measured on 2026-12-27, one word-piece, two workers:
+
+| | Old loop (`Kernel`) | New loop (`Columns`) |
+|---|---|---|
+| Live Roblox server | 2.0 to 2.5 s | not measured yet |
+| Studio, same place, runs in turn (new, old, new) | 1.51 to 1.58 s | 0.64 to 0.71 s |
+| Lune without machine code, one core | 14.85 s | 4.95 s |
+| Lune with machine code, one core | 0.39 s | slower, not used |
+
+The new loop was timed before its last change, which made it more exact and 3 to 12% slower.
+
+A server checks at the start which loop is faster there and takes that one, so `Kernel` returns by itself
+when Roblox turns machine code back on.
+
+**What the new loop does.** Without machine code every Luau instruction costs a few nanoseconds, whatever it
+does. So each one has to do as much as it can: a `vector` holds six weights (three lanes, two whole numbers in
+each, 32,768 apart), and three instructions (read, multiply, add) work on all six. Inputs that round to zero are
+left out. The next word is chosen in two steps: a rough look at all 66,000 pieces, then the exact scores of the
+best 64.
+
+**What it costs.** A lane keeps 24 bits, so the results are off by about 0.12%. The original's next piece is then the
+first choice 94.3% of the time instead of 95.6% (averages of three runs over 369 pieces, `tools/rounding.py`). A
+change of one millionth already flips 3% of the choices, so part of that is noise.
+
+**Why 100 times faster can't be done here:**
+
+- Every word-piece needs 565 million multiplications, one for each weight. There is no way around them that
+  keeps the answers the same: leaving out even 16% of the work changed 9% of the word choices.
+- 100 times faster than 2.25 s is 0.0225 s. On two cores that is 0.08 ns a weight, a quarter of one
+  tick of a 3 GHz processor, and about 20 GB of weights to read every second.
+- One Luau instruction takes about 4 to 6 ns in Studio. At six weights for three instructions a word-piece is
+  about 320 million of them with everything around it, so about 0.65 s on two cores. That is what is measured: the
+  loop is at its limit. More weights in one number don't fit: a lane holds 24 bits exactly, and two sums of
+  6-bit weights and inputs fill them.
+- Roblox's built-in functions don't get there either (measured in Studio): matrix times vector 4.2 ns a weight,
+  matrix times matrix 2.8, adding images 0.16. Even one image addition for each weight would be
+  25 times at best, and it can't multiply.
+- With machine code the old loop takes 0.68 ns a weight, about 0.2 s a word-piece on two cores: about 12 times
+  faster than the old live speed. That is up to Roblox.
+- More cores would help, but a live server for 4 people runs two workers at once.
 
 ## How close it is to the original
 
@@ -68,7 +113,10 @@ lune run tests/tokenizer.luau
 lune run tests/engine.luau 3 8
 ```
 
-The engine test compares every score with the reference, with 3 workers over 8 word-pieces.
+The engine test compares every score with the reference, with 3 workers over 8 word-pieces (add `columns` for the
+new loop). `tests/kernel.luau` compares the two loops, `tests/agree.luau` their word choices on real answers,
+`tests/speed.luau slow` times them without machine code, and `tools/skip.py`, `tools/shortcuts.py` and
+`tools/rounding.py` measure what leaving work out and rounding do to the answers.
 
 ## Credits
 

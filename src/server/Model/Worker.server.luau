@@ -9,6 +9,7 @@ local Registry = game:GetService("SharedTableRegistry")
 local model = script:FindFirstChild("Model").Value
 local Engine, Loader = require(model.Engine) :: any, require(model.Loader) :: any
 local Store = require(model.Store) :: any
+local Kernel, Columns = require(model.Kernel) :: any, require(model.Columns) :: any
 
 local id: number, count: number = actor:GetAttribute("Id"), actor:GetAttribute("Count")
 local st: any = Registry:GetSharedTable(actor:GetAttribute("Table"))
@@ -66,52 +67,72 @@ function comm.swap(buf: buffer, r: { number })
 end
 
 local engine: any
+local speed = ""
 local states: { [string]: any } = {}
 
 local function load()
 	local folder = script.Weights.Value
 	local read = Store.open(folder, function(bytes) SharedTable.increment(st, "loaded", bytes) end)
 	local man = Store.index(folder)
-	engine = Engine.new(Loader.source(man, read, function() task.wait() end), comm)
+	local source = Loader.source(man, read, function() task.wait() end)
+	local better, old, new = Columns.faster(source, Kernel) -- machine code can be on or off on a Roblox server
+	if actor:GetAttribute("Engine") then better = actor:GetAttribute("Engine") == "columns" end -- for the tests
+	speed = `{if better then "columns" else "machine code"} (ns a weight: machine code {string.format("%.2f", old)}, columns {string.format("%.2f", new)})`
+	engine = Engine.new(source, comm, if better then Columns else Kernel)
 	for name, saved in man.states do states[name] = engine:restore(read, saved, function() task.wait() end) end
 end
 
--- job: { id, base?, conversation?, save?, tokens, max, temperature, topP, presence, seed, stop }
+-- Reads word-pieces into a memory. stop() is asked by worker 1 before each; everyone then stops at the same one.
+-- Returns how many were read.
+local function feed(state: any, tokens: { number }, choose: boolean, stop: (() -> boolean)?, show: boolean?): number
+	for i, t in tokens do
+		if show and id == 1 then st.at = #tokens - i end -- how many are left, for whoever watches
+		if stop then
+			if id == 1 and stop() then st.halt = -i end
+			comm.swap(buffer.create(4), table.create(count * 2, 0)) -- so all workers stop at the same word
+			if st.halt == -i then
+				meet()
+				if id == 1 then st.halt = 0 end -- only now has every worker seen it
+				meet()
+				return i - 1
+			end
+		end
+		engine:step(state, t, choose and i == #tokens)
+	end
+	return #tokens
+end
+local function begin()
+	task.desynchronize()
+	meet()
+	deadline = clock() + slice
+end
+
+-- job: { id, order, base?, conversation?, save?, tokens, after, max, temperature, topP, presence, seed, stop }
 local function run(job: any)
 	local state
 	if job.conversation and states[job.conversation] and not job.fresh then
 		state = engine:copy(states[job.conversation]) -- a copy, so a question stopped halfway leaves no trace
-		state.pending = states[job.conversation].pending
+		state.todo = states[job.conversation].todo
 	else
 		state = if job.base then engine:copy(states[job.base]) else engine:state()
 	end
-	task.desynchronize()
-	meet()
-	deadline = clock() + slice
+	begin()
 	stopped = false
 	local t0 = clock()
 	local tokens = table.clone(job.tokens)
-	if state.pending then -- the last answer's final word-piece was chosen but not read yet
-		table.insert(tokens, 1, state.pending)
-		if state.pending ~= job.stop then table.insert(tokens, 2, job.stop) end
-		state.pending = nil
+	if state.todo then -- what the end of the last answer left to read
+		tokens = table.move(tokens, 1, #tokens, #state.todo + 1, table.clone(state.todo))
+		state.todo = nil
 	end
-	for i, t in tokens do
-		if id == 1 and st.cancel == job.id then st.halt = -i end
-		comm.swap(buffer.create(4), table.create(count * 2, 0)) -- so all workers stop at the same word
-		if st.halt == -i then stopped = true; break end
-		engine:step(state, t, i == #tokens and job.max > 0)
-	end
-	if stopped then
-		meet()
-		if id == 1 then st.halt = 0 end -- only now has every worker seen it
+	local through = feed(state, tokens, job.max > 0, function() return st.cancel == job.id end, true)
+	if through < #tokens then
 		task.synchronize()
-		if id == 1 then out:Fire("done", { id = job.id, reason = "cancelled", read = 0, made = 0, reading = clock() - t0, writing = 0 }) end
+		if id == 1 then out:Fire("done", { id = job.id, reason = "cancelled", read = through, made = 0, reading = clock() - t0, writing = 0 }) end
 		return
 	end
 	local t1 = clock()
 	local made, seen, rng = 0, {}, Random.new(job.seed or 1)
-	local reason = "length"
+	local reason, pending = "length", nil :: number?
 	while made < job.max do
 		local best = engine:best(20, function(piece: number, score: number): number
 			return if seen[piece] then score - job.presence else score
@@ -128,10 +149,14 @@ local function run(job: any)
 		end
 		made += 1
 		seen[pick] = true
-		state.pending = pick
+		pending = pick
 		if pick == job.stop or pick == job.stop2 then reason = "stop"; break end
 		if id == 1 then
 			local n = st.written + 1
+			local sum, few = 0, {} -- what it was choosing between: the likeliest three, and how sure it was
+			for _, b in best do sum += math.exp(b[2] - best[1][2]) end
+			for i = 1, math.min(3, #best) do few[i] = `{best[i][1]}:{math.round(math.exp(best[i][2] - best[1][2]) / sum * 100)}` end
+			st["p" .. n % 512] = table.concat(few, " ")
 			st["w" .. n % 512] = pick
 			st.written = n
 			st.pause = round + 1 -- show it on the next frame
@@ -139,21 +164,35 @@ local function run(job: any)
 		end
 		comm.swap(buffer.create(4), table.create(count * 2, 0))
 		if st.halt == made then reason = "cancelled"; break end
-		if made < job.max then engine:step(state, pick, true); state.pending = nil end
+		if made < job.max then engine:step(state, pick, true); pending = nil end
 	end
 	local t2 = clock()
+	local todo = table.clone(job.after) -- the start of the next question, whatever it will be
+	if pending ~= job.stop then table.insert(todo, 1, job.stop) end
+	if pending then table.insert(todo, 1, pending) end
+	state.todo = todo
 	if job.conversation then states[job.conversation] = state end
 	if job.save then states[job.save] = state end
 	meet()
 	if id == 1 then st.halt = 0 end
 	task.synchronize()
 	if id == 1 then
-		out:Fire("done", { id = job.id, reason = reason, read = #tokens, made = made, reading = t1 - t0, writing = t2 - t1, position = state.pos })
+		out:Fire("done", { id = job.id, reason = reason, read = #tokens, made = made, reading = t1 - t0, writing = t2 - t1, position = state.pos + #todo })
+	end
+	if job.conversation then -- nobody else waits: read that start now, so the next answer comes sooner
+		begin()
+		local n = feed(state, todo, false, function() return st.asked ~= job.order end)
+		state.todo = if n < #todo then table.move(todo, n + 1, #todo, 1, {}) else nil
+		task.synchronize()
 	end
 end
 
+local working = false
 local function guard(what: string, f: (...any) -> (), ...: any)
+	while working do task.wait() end -- a message can arrive while the last one still reads ahead
+	working = true
 	local ok, e = xpcall(f, function(m) return tostring(m) .. "\n" .. debug.traceback() end, ...)
+	working = false
 	if not ok then
 		task.synchronize()
 		st.dead = true
@@ -162,7 +201,16 @@ local function guard(what: string, f: (...any) -> (), ...: any)
 end
 actor:BindToMessage("load", function() guard("load", function()
 	load()
-	out:Fire("loaded", { worker = id, memory = gcinfo() })
+	out:Fire("loaded", { worker = id, memory = gcinfo(), speed = speed })
+end) end)
+actor:BindToMessage("warm", function(head: { number }) guard("warm", function()
+	local names = {}
+	for name in states do table.insert(names, name) end
+	table.sort(names) -- everyone in the same order
+	begin()
+	for _, name in names do feed(states[name], head, false) end
+	task.synchronize()
+	out:Fire("warm", { worker = id })
 end) end)
 actor:BindToMessage("job", function(job) guard("job", run, job) end)
 actor:BindToMessage("forget", function(name) states[name] = nil end)
