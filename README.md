@@ -6,7 +6,7 @@ The game itself is not in this repository.
 
 Work in progress. It answers correctly on a real Roblox server, but slowly: 2.0 to 2.5 seconds a
 word-piece (2026-12-26), because Roblox has machine code (`--!native`) switched off at the moment. The new loop of
-2026-12-27 is 2.3 times faster in Studio and not yet measured on a live server. It is ready about 22 seconds after
+2026-12-27 takes 1.6 to 1.8 s on a live server, and is 2.3 times faster in Studio. It is ready about 22 seconds after
 the server starts and used about 3.3 GB of memory with the old loop.
 
 ## How it works
@@ -38,12 +38,17 @@ Measured on 2026-12-27, one word-piece, two workers:
 
 | | Old loop (`Kernel`) | New loop (`Columns`) |
 |---|---|---|
-| Live Roblox server | 2.0 to 2.5 s | not measured yet |
+| Live Roblox server | 2.0 to 2.5 s | 1.58 to 1.78 s |
 | Studio, same place, runs in turn (new, old, new) | 1.51 to 1.58 s | 0.64 to 0.71 s |
 | Lune without machine code, one core | 14.85 s | 4.95 s |
 | Lune with machine code, one core | 0.39 s | slower, not used |
 
-The new loop was timed before its last change, which made it more exact and 3 to 12% slower.
+The new loop was timed in Studio before its last change, which made it more exact and 3 to 12% slower (0.76 to
+0.84 s in a later run, with other programs open). The live times are the averages of three questions on one
+server, at 17 frames a second; the old ones come from other servers and days. The live server's own check gives
+2.82 ns a weight for the new loop and 8.92 for the old one, so there the multiplying is no longer all of it: about
+a fifth of each frame goes to the rest of the game, and the check is small enough to stay in the processor's fast
+memory, which the whole model (4.9 GB in this form) is not.
 
 A server checks at the start which loop is faster there and takes that one, so `Kernel` returns by itself
 when Roblox turns machine code back on.
