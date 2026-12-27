@@ -74,3 +74,9 @@ The engine test compares every score with the reference, with 3 workers over 8 w
 
 Qwen3.5-0.8B is by the Qwen team at Alibaba Cloud, under the Apache License 2.0. The tools here change its
 weights: fewer bits and a smaller vocabulary. Not affiliated with Qwen or Roblox.
+
+## License
+
+Copyright 2026 Jlore Studios. The code in this repository is under the [Apache License 2.0](LICENSE): you can use,
+change and share it, for money too, if you keep the notices. The game around it is not in this repository and is not
+covered. The model's weights are Qwen's, under their own copy of the same license.
