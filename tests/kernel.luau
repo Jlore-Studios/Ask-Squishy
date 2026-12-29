@@ -4,7 +4,7 @@ local fs, luau = require("@lune/fs"), require("@lune/luau")
 local function load(name: string, native: boolean, ...) return luau.load(luau.compile(fs.readFile("src/server/Model/" .. name .. ".luau"):gsub("require%(script%.Parent%.%w+%)", "(...)"), { optimizationLevel = 2, debugLevel = 1 }), { debugName = name, codegenEnabled = native })(...) end
 local Columns, Kernel = load("Columns", false), load("Kernel", false)
 local source = H.Loader.source(H.man, H.file(), function() end)
-for _, name in { "layers.3.mlp.gate_proj.weight", "layers.3.mlp.down_proj.weight" } do
+for _, name in { "layers.3.mlp.gate_proj.weight", "layers.3.mlp.down_proj.weight", "embed_tokens.weight" } do
 	local t = source.tensors[name]
 	local hi = t.blocks // 2
 	local w, s = buffer.create(hi * t.cols * 32), buffer.create(hi * t.cols // 32 * 48)
@@ -27,5 +27,5 @@ for _, name in { "layers.3.mlp.gate_proj.weight", "layers.3.mlp.down_proj.weight
 	print(string.format("   new: %.2f ns a weight, %.2f times as fast, off by %.3f%%", now, was / now, math.sqrt(err / all) * 100))
 	assert(math.sqrt(err / all) < 0.01, "too far off")
 	local r1, r2 = buffer.create(t.cols * 4), buffer.create(t.cols * 4)
-	for _, row in { 0, 4, 11, 100 } do Kernel.row(old, row, r1); Columns.row(new, row, r2); for i = 0, t.cols - 1 do assert(math.abs(buffer.readf32(r1, i * 4) - buffer.readf32(r2, i * 4)) < 1e-6, "row " .. row) end end
+	if new.w then for _, row in { 0, 4, 11, 100 } do Kernel.row(old, row, r1); Columns.row(new, row, r2); for i = 0, t.cols - 1 do assert(math.abs(buffer.readf32(r1, i * 4) - buffer.readf32(r2, i * 4)) < 1e-6, "row " .. row) end end end
 end

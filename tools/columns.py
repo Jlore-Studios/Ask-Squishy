@@ -8,7 +8,10 @@ HEAD = '''--!strict
 -- Written by tools/columns.py. Matrix x vector for servers without machine code, where every instruction costs
 -- the same few nanoseconds whatever it does. So each one has to do as much as it can: a vector holds six
 -- weights (three lanes, two whole numbers in each: low + LLL * high) and a multiply works on all six.
--- Weights are kept column by column, which makes it free to leave out the columns whose input is (almost) zero.
+-- Weights are kept in small tables, 12 rows of 64 columns each with their scales behind them, and read from front to
+-- back: a live server's memory is slow, and 64 lists side by side are more than a processor reads ahead for
+-- (measured there on 2026-12-28: 3.6 ns a weight side by side, 2.65 in small tables). Only the word list is kept
+-- column by column, because its first look leaves out half of the columns.
 -- At most RRR columns are summed at a time: 31 * 63 * RRR stays below half of LLL, so the low number can be told
 -- from the high one. A lane keeps 24 bits, so the low number loses a little to rounding. Short sums, a small
 -- distance and adding in pairs keep that down (tools/rounding.py: what it does to the answers).
@@ -19,8 +22,9 @@ local BIG = vector.create(B, B, B) -- adding and taking it away leaves whole mul
 local ZERO = vector.zero
 local floor, abs = math.floor, math.abs
 
-export type Matrix = { rows: number, cols: number, lo: number, hi: number, n: number, w: { { vector } }, low: { { vector } }, high: { { vector } }, none: { vector } }
-export type Picks = { count: { number }, col: { number }, x: { number }, k: { number } }
+-- tiles[pair of groups][block]: 64 columns of the first six rows, 64 of the other six, then their eight scales
+export type Matrix = { rows: number, cols: number, lo: number, hi: number, n: number, tiles: { { { vector } } }?, w: { { vector } }, low: { { vector } }, high: { { vector } }, none: { vector } }
+export type Picks = { all: { number }, count: { number }, col: { number }, x: { number }, k: { number } }
 
 local TRIPLE: { vector } = {}
 local function triples()
@@ -30,13 +34,12 @@ local function triples()
 	for c = -32, 31 do for b = -32, 31 do for a = -32, 31 do i += 1; TRIPLE[i] = vector.create(a, b, c) end end end
 end
 -- source.raw(t, lo, hi, each, scales): each(first block, how many, buffer, offset, bytes a block), 9 bytes a column; then the scales
-function Columns.matrix(source: any, name: string, lo: number, hi: number): Matrix
-	local t = source.tensors[name]
-	local n, cols, groups = (hi - lo) * 2, t.cols, t.cols // 32
+local function unit(b: buffer, at: number, by: number): vector return vector.create(buffer.readu16(b, at) * by, buffer.readu16(b, at + 2) * by, buffer.readu16(b, at + 4) * by) end
+local function byColumn(source: any, t: any, lo: number, hi: number, m: any)
+	local n, cols, groups = m.n, t.cols, t.cols // 32
 	local w, low, high = table.create(cols), table.create(groups), table.create(groups)
 	for c = 1, cols do w[c] = table.create(n, ZERO) end
 	for g = 1, groups do low[g], high[g] = table.create(n, ZERO), table.create(n, ZERO) end
-	triples()
 	local T = TRIPLE
 	source.raw(t, lo, hi, function(block: number, count: number, b: buffer, o: number, step: number)
 		local first, last = (block - lo) * 2 + 1, (block - lo + count) * 2
@@ -52,45 +55,85 @@ function Columns.matrix(source: any, name: string, lo: number, hi: number): Matr
 	end, function(block: number, b: buffer, o: number)
 		for g = 1, groups do
 			for v = 1, 2 do
-				local function three(at: number, by: number): vector return vector.create(buffer.readu16(b, at) * t.unit * by, buffer.readu16(b, at + 2) * t.unit * by, buffer.readu16(b, at + 4) * t.unit * by) end
-				low[g][(block - lo) * 2 + v], high[g][(block - lo) * 2 + v] = three(o, 1), three(o + 6, 1 / L)
+				low[g][(block - lo) * 2 + v], high[g][(block - lo) * 2 + v] = unit(b, o, t.unit), unit(b, o + 6, t.unit / L)
 				o += 12
 			end
 		end
 	end)
-	return { rows = t.rows, cols = cols, blocks = t.blocks, lo = lo, hi = hi, n = n, w = w, low = low, high = high, none = table.create(n, ZERO) } :: any
+	m.w, m.low, m.high = w, low, high
+end
+local function byTile(source: any, t: any, lo: number, hi: number, m: any)
+	local tiles, T = table.create(t.cols // 64), TRIPLE
+	for pair = 1, t.cols // 64 do tiles[pair] = table.create(hi - lo) end
+	source.raw(t, lo, hi, function(block: number, count: number, b: buffer, o: number, step: number)
+		for i = 0, count - 1 do
+			local at = o + i * step
+			for _, column in tiles do
+				local tile = table.create(136, ZERO)
+				for c = 1, 64 do
+					local x, y = buffer.readu32(b, at), buffer.readu32(b, at + 4)
+					tile[c] = T[x % 262144 + 1] + T[x // 262144 + y % 16 * 16384 + 1] * L
+					tile[c + 64] = T[y // 16 % 262144 + 1] + T[y // 4194304 + buffer.readu8(b, at + 8) * 1024 + 1] * L
+					at += 9
+				end
+				column[block - lo + i + 1] = tile
+			end
+		end
+	end, function(block: number, b: buffer, o: number)
+		for _, column in tiles do
+			local tile = column[block - lo + 1]
+			for g = 0, 1 do -- 129 to 132: low and high of the first group, then of the second; 133 to 136: the other six rows
+				tile[129 + g * 2], tile[130 + g * 2] = unit(b, o, t.unit), unit(b, o + 6, t.unit / L)
+				tile[133 + g * 2], tile[134 + g * 2] = unit(b, o + 12, t.unit), unit(b, o + 18, t.unit / L)
+				o += 24
+			end
+		end
+	end)
+	m.tiles = tiles
+end
+function Columns.matrix(source: any, name: string, lo: number, hi: number): Matrix
+	triples()
+	local t = source.tensors[name]
+	local m = { rows = t.rows, cols = t.cols, blocks = t.blocks, lo = lo, hi = hi, n = (hi - lo) * 2, none = table.create((hi - lo) * 2, ZERO) } :: any
+	if name == "embed_tokens.weight" then byColumn(source, t, lo, hi, m) else byTile(source, t, lo, hi, m) end
+	return m
 end
 
--- Rounds x to +-63 in groups of 32 and lists the columns that aren't zero (made up to a multiple of four).
--- Leaving out more than the zeros isn't worth it: 16% less work changed 9% of the word choices (tools/skip.py).
-function Columns.round(x: buffer, n: number, p: Picks, skip: number?)
-	local skip = skip or 0
-	local at = 0
-	local col, val = p.col, p.x
+-- Rounds x to +-63 in groups of 32. (Of the inputs of the layers 94 to 100% aren't zero, so none are left out.)
+function Columns.round(x: buffer, n: number, p: Picks)
+	local all, c = p.all, 0
 	for g = 1, n // 32 do
 		local o, top = g * 128 - 128, 1e-9
 		for i = o, o + 124, 4 do
 			local v = abs(buffer.readf32(x, i))
 			if v > top then top = v end
 		end
-		local inv, c, many = 63 / top, g * 32 - 32, 0
-		for i = o, o + 124, 4 do
-			local v = floor(buffer.readf32(x, i) * inv + 0.5)
-			c += 1
-			if v > skip or v < -skip then
-				at += 1; many += 1
-				col[at] = c; val[at] = v
-			end
+		local inv = 63 / top
+		for i = o, o + 124, 4 do c += 1; all[c] = floor(buffer.readf32(x, i) * inv + 0.5) end
+		p.k[g] = top / 63
+	end
+end
+-- For the word list: only the columns with more than `skip`, made up to a multiple of four.
+function Columns.pick(all: { number }, k: { number }, p: Picks, skip: number)
+	local at, col, val = 0, p.col, p.x
+	p.k = k
+	for g = 1, #k do
+		local many = 0
+		local c = g * 32 - 32
+		for i = c + 1, c + 32 do
+			local v = all[i]
+			if v > skip or v < -skip then at += 1; many += 1; col[at] = i; val[at] = v end
 		end
-		while many % 4 ~= 0 do at += 1; many += 1; col[at] = c; val[at] = 0 end
-		p.count[g], p.k[g] = many, top / 63
+		while many % 4 ~= 0 do at += 1; many += 1; col[at] = c + 1; val[at] = 0 end
+		p.count[g] = many
 	end
 end
 -- The best rows of m * x, for choosing the next word-piece: a rough look at all rows with the larger inputs only,
 -- then the exact sums of the most promising. It held the true first choice 369 times out of 369 (tools/shortcuts.py).
 local ROUGH, FEW = 18, 64
 function Columns.best(m: Matrix, x: buffer, exact: Picks, rough: Picks, from: number, to: number): { { number } }
-	Columns.round(x, m.cols, exact); Columns.round(x, m.cols, rough, ROUGH)
+	Columns.round(x, m.cols, exact)
+	Columns.pick(exact.all, exact.k, exact, 0); Columns.pick(exact.all, exact.k, rough, ROUGH)
 	local lo, hi = Columns.sum(m, rough)
 	local ids, scores, least, where = {}, {}, -math.huge, 1
 	local function look(id: number, s: number) -- keeps the FEW best, unsorted
@@ -146,32 +189,30 @@ function Columns.faster(source: any, kernel: any): (boolean, number, number)
 	end
 	return took[2] < took[1], took[1], took[2]
 end
-function Columns.input(_most: number): Picks return { count = {}, col = {}, x = {}, k = {} } end
+function Columns.input(_most: number): Picks return { all = {}, count = {}, col = {}, x = {}, k = {} } end
 
 type Loop = (w: { { vector } }, col: { number }, x: { number }, p: number, k: number, low: { vector }, high: { vector }, lo: { vector }, hi: { vector }) -> ()
 local LOOPS: { Loop } = {}
-local two: any -- two whole groups in one go
+local layer: any -- 64 columns of all tiles
 '''
 TAIL = '''
 -- m * x for rows lo*12 .. hi*12-1: two lists that take turns, three rows from the first, three from the second.
 function Columns.sum(m: Matrix, picks: Picks): ({ vector }, { vector })
-	local lo, hi = table.clone(m.none), table.clone(m.none)
-	local w, col, x, k, p = m.w, picks.col, picks.x, picks.k, 0
-	local groups, count, g = m.cols // 32, picks.count, 1
-	while g <= groups do
-		local many = count[g]
-		if many == 32 and g < groups and count[g + 1] == 32 then
-			two(w, col, x, p, k[g], k[g + 1], m.low[g], m.high[g], m.low[g + 1], m.high[g + 1], lo, hi)
-			p += 64; g += 2
-		else
-			if many > 0 then LOOPS[many // 4](w, col, x, p, k[g], m.low[g], m.high[g], lo, hi); p += many end
-			g += 1
-		end
+	local lo, hi, k = table.clone(m.none), table.clone(m.none), picks.k
+	if m.tiles then
+		for pair, column in m.tiles do layer(column, picks.all, pair * 64 - 64, k[pair * 2 - 1], k[pair * 2], lo, hi) end
+		return lo, hi
+	end
+	local p = 0
+	for g = 1, m.cols // 32 do
+		local many = picks.count[g]
+		if many > 0 then LOOPS[many // 4](m.w, picks.col, picks.x, p, k[g], m.low[g], m.high[g], lo, hi); p += many end
 	end
 	return lo, hi
 end
 -- The same into dst (f32), where byte `at` is row 0.
 function Columns.mul(m: Matrix, picks: Picks, dst: buffer, at: number)
+	if not m.tiles then Columns.pick(picks.all, picks.k, picks, 0) end
 	local lo, hi = Columns.sum(m, picks)
 	local d = at + m.lo * 48
 	for v, a: vector in lo do
@@ -182,7 +223,7 @@ function Columns.mul(m: Matrix, picks: Picks, dst: buffer, at: number)
 	end
 end
 
--- Reads one row back out (used to look up a word-piece's vector). The row must be in lo..hi.
+-- Reads one row of the word list back out (a word-piece's vector). The row must be in lo..hi.
 function Columns.row(m: Matrix, row: number, dst: buffer)
 	local v, lane, upper = row // 6 - m.lo * 2 + 1, row % 3, row % 6 >= 3
 	local scales = if upper then m.high else m.low
@@ -197,17 +238,17 @@ return Columns
 '''
 def pairs(l): # a + b + c + d as (a + b) + (c + d): as many additions, less rounding
     return l[0] if len(l) == 1 else f"({pairs(l[:len(l) // 2])} + {pairs(l[len(l) // 2:])})"
-def body(a, n, groups): # n columns in groups with their own scales, RUN at a time: s is the sum, u its high half
+def body(a, n, groups, cell, r): # n columns in groups with their own scales, RUN at a time: s is the sum, u its high half
     each = n // len(groups); lo, hi, v = [], [], 0
     for g, (k, low, high) in enumerate(groups):
         us, ls = [], []
         for i in range(g * each + 1, (g + 1) * each + 1, RUN):
             v += 1
-            a.append(f"\t\tlocal s{v}: vector = " + pairs([f"c{j}[r] * x{j}" for j in range(i, min(i + RUN, (g + 1) * each + 1))]))
+            a.append(f"\t\tlocal s{v}: vector = " + pairs([f"{cell(j)} * x{j}" for j in range(i, min(i + RUN, (g + 1) * each + 1))]))
             a.append(f"\t\tlocal u{v}: vector = s{v} + BIG - BIG")
             us.append(f"u{v}"); ls.append(f"(s{v} - u{v})")
         lo.append(f"{pairs(ls)} * {k} * {low}"); hi.append(f"{pairs(us)} * {k} * {high}")
-    a.append("\t\tlo[r] += " + " + ".join(lo)); a.append("\t\thi[r] += " + " + ".join(hi))
+    a.append(f"\t\tlo[{r}] += " + " + ".join(lo)); a.append(f"\t\thi[{r}] += " + " + ".join(hi))
 out = [HEAD]
 for n in range(4, 33, 4):
     a = [f"LOOPS[{n//4}] = function(w, col, x, p, k, low, high, lo, hi)"]
@@ -217,16 +258,18 @@ for n in range(4, 33, 4):
         a.append("\tlocal " + ", ".join(f"x{j}" for j in r) + " = " + ", ".join(f"x[p + {j}]" for j in r))
     a.append("\tlocal BIG: vector = BIG")
     a.append("\tfor r, scale: vector in low do")
-    body(a, n, [("k", "scale", "high[r]")])
+    body(a, n, [("k", "scale", "high[r]")], lambda j: f"c{j}[r]", "r")
     a += ["\tend", "end"]
     out.append("\n".join(a))
-a = ["two = function(w: { { vector } }, col: { number }, x: { number }, p: number, k: number, k2: number, low: { vector }, high: { vector }, low2: { vector }, high2: { vector }, lo: { vector }, hi: { vector })"]
+a = ["layer = function(tiles: { { vector } }, x: { number }, p: number, k: number, k2: number, lo: { vector }, hi: { vector })"]
 for i in range(1, 65, 8):
-    a.append("\tlocal " + ", ".join(f"c{j}: {{ vector }}" for j in range(i, i + 8)) + " = " + ", ".join(f"w[col[p + {j}]]" for j in range(i, i + 8)))
     a.append("\tlocal " + ", ".join(f"x{j}" for j in range(i, i + 8)) + " = " + ", ".join(f"x[p + {j}]" for j in range(i, i + 8)))
-a.append("\tlocal BIG: vector = BIG")
-a.append("\tfor r, scale: vector in low do")
-body(a, 64, [("k", "scale", "high[r]"), ("k2", "low2[r]", "high2[r]")])
-a += ["\tend", "end"]
+a += ["\tlocal BIG: vector = BIG", "\tlocal r = 1", "\tfor _, t: { vector } in tiles do"]
+for q in (0, 1):
+    a.append("\t\tdo")
+    s = 129 + q * 4
+    body(a, 64, [("k", f"t[{s}]", f"t[{s + 1}]"), ("k2", f"t[{s + 2}]", f"t[{s + 3}]")], lambda j: f"t[{q * 64 + j}]", "r" if q == 0 else "r + 1")
+    a.append("\t\tend")
+a += ["\t\tr += 2", "\tend", "end"]
 out.append("\n".join(a))
 open(ROOT + "/src/server/Model/Columns.luau", "w", encoding="utf8", newline="\n").write((out[0] + "\n".join(out[1:]) + "\n" + TAIL).replace("RRR - 1", str(RUN - 1)).replace("RRR", str(RUN)).replace("LLL", str(L)))

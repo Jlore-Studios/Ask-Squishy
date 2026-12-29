@@ -39,13 +39,13 @@ end
 local function begin(count: number, weights: Folder, slice: number, engine: string?): (boolean, string?)
 	for _, a in actors do a:Destroy() end
 	actors, events = {}, {}
-	st = SharedTable.new({ met = 0, pause = 0, written = 0, halt = 0, cancel = 0, dead = false, loaded = 0, waits = 0, asked = asked, at = -1 })
+	st = SharedTable.new({ met = 0, pause = 0, written = 0, halt = 0, cancel = 0, dead = false, loaded = 0, waits = 0, slice = slice, asked = asked, at = -1 })
 	local name = "Brain" .. HttpService:GenerateGUID(false)
 	Registry:SetSharedTable(name, st)
 	for id = 1, count do
 		local a = Instance.new("Actor")
 		a.Name = "Worker" .. id
-		a:SetAttribute("Id", id); a:SetAttribute("Count", count); a:SetAttribute("Table", name); a:SetAttribute("Slice", slice); a:SetAttribute("Engine", engine)
+		a:SetAttribute("Id", id); a:SetAttribute("Count", count); a:SetAttribute("Table", name); a:SetAttribute("Engine", engine)
 		local s = script.Parent.Worker:Clone()
 		local m, o = Instance.new("ObjectValue"), Instance.new("ObjectValue")
 		m.Name, m.Value, m.Parent = "Model", script.Parent, s
@@ -126,6 +126,11 @@ function Brain.sleep(status: string)
 	for _, job in left do task.spawn(job.onDone, { reason = "failed", text = "" }) end
 end
 
+-- How long the workers think before the rest of the server gets a turn. Longer is faster, but the server
+-- runs fewer frames a second: good while nobody needs them. Counts from the next frame on.
+local pace = nil :: number?
+function Brain.pace(seconds: number) pace = seconds; if st and st.slice ~= seconds then st.slice = seconds end end
+
 -- The model file also holds its memory after reading each set of instructions.
 function Brain.start(options: { weights: Folder, workers: number, slice: number, engine: string? })
 	man = Store.index(options.weights)
@@ -135,7 +140,7 @@ function Brain.start(options: { weights: Folder, workers: number, slice: number,
 	local count = Cores.count(options.workers) -- `workers` is the most to use
 	Brain.workers = count
 	while true do
-		local ok, e = begin(count, options.weights, options.slice, options.engine)
+		local ok, e = begin(count, options.weights, pace or options.slice, options.engine)
 		if ok then break end
 		warn("[Brain] could not run with", count, "workers:", e)
 		if count == 1 then Brain.sleep("Asleep (it could not start)"); return false end

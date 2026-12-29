@@ -5,6 +5,21 @@ print("BRAIN started", ok, string.format("in %.1f s", os.clock() - t), Brain.eng
 local frames = 0
 game:GetService("RunService").Heartbeat:Connect(function() frames += 1 end)
 if not ok then return end
+if workspace:GetAttribute("Paces") then -- short and long turns, one after the other, so that a busy computer hits both
+	local sum, n = { [0.045] = 0, [0.09] = 0 }, { [0.045] = 0, [0.09] = 0 }
+	for i = 1, 8 do
+		local pace, done = if i % 2 == 1 then 0.045 else 0.09, false
+		Brain.pace(pace); Brain.forget("pace")
+		local a, f = os.clock(), frames
+		Brain.ask({ base = "chat", text = "Who wrote Romeo and Juliet?", conversation = "pace", max = 12, temperature = 0, onDone = function(r)
+			sum[pace] += r.reading + r.writing; n[pace] += r.read + r.made
+			print(string.format("PACE %.3f: %.3f s a piece, %.0f frames a second", pace, (r.reading + r.writing) / (r.read + r.made), (frames - f) / (os.clock() - a))); done = true
+		end })
+		while not done do task.wait() end
+	end
+	print(string.format("PACE all: short %.3f s, long %.3f s a piece", sum[0.045] / n[0.045], sum[0.09] / n[0.09]))
+	return
+end
 for _, q in { "What is your name?", "Why is the sky blue?", "Who wrote Romeo and Juliet?" } do
 	local first
 	local a, f = os.clock(), frames; local done = false

@@ -27,6 +27,7 @@ Everything that runs in Roblox is in `src/server/Model`.
 ```lua
 local Brain = require(game.ServerScriptService.Model.Brain)
 Brain.start({ weights = game.ServerStorage.Weights, workers = 4, slice = 0.045 }) -- 4 at most
+Brain.pace(0.09) -- longer turns: a little faster, but fewer frames a second for the rest of the server
 Brain.ask({ base = "chat", text = "Why is the sky blue?", max = 60, onDone = function(r) print(r.text) end })
 ```
 
@@ -45,10 +46,22 @@ Measured on 2026-12-27, one word-piece, two workers:
 
 The new loop was timed in Studio before its last change, which made it more exact and 3 to 12% slower (0.76 to
 0.84 s in a later run, with other programs open). The live times are the averages of three questions on one
-server, at 17 frames a second; the old ones come from other servers and days. The live server's own check gives
-2.82 ns a weight for the new loop and 8.92 for the old one, so there the multiplying is no longer all of it: about
-a fifth of each frame goes to the rest of the game, and the check is small enough to stay in the processor's fast
-memory, which the whole model (4.9 GB in this form) is not.
+server, at 17 frames a second; the old ones come from other servers and days.
+
+**Why a live server is slower than a PC, and what changed on 2026-12-28.** The loop of 2026-12-27 read 64 long
+lists side by side. That is quick while the lists are small, but the model fills 1.4 GB, and a live server's memory
+is slower than a PC's. The weights now lie in small tables in the order they are read. Measured on a live server
+with test data, two runs each, before the change was published:
+
+| Size of the data | 64 lists side by side | Small tables |
+|---|---|---|
+| 0.3 MB | 2.65 and 2.39 ns a weight | 2.15 and 2.28 |
+| 8 MB | 3.31 and 3.55 | 2.63 and 2.50 |
+| 64 MB | 3.55 and 3.40 | 2.78 and 2.56 |
+| 256 MB | 3.68 and 3.56 | 2.65 and 2.70 |
+
+So about a quarter less time multiplying. In Studio a word-piece takes 0.59 to 0.73 s with the small tables (0.75 to
+0.91 s in a later run, with other programs open); the times in the first table are from before. With the whole model on a live server it has not been measured yet.
 
 A server checks at the start which loop is faster there and takes that one, so `Kernel` returns by itself
 when Roblox turns machine code back on.

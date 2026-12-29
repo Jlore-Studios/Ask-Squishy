@@ -14,7 +14,6 @@ local Kernel, Columns = require(model.Kernel) :: any, require(model.Columns) :: 
 local id: number, count: number = actor:GetAttribute("Id"), actor:GetAttribute("Count")
 local st: any = Registry:GetSharedTable(actor:GetAttribute("Table"))
 local out: BindableEvent = script.Out.Value
-local slice: number = actor:GetAttribute("Slice")
 local clock = os.clock
 
 -- Swapping results. Everyone writes its part, counts itself in, and waits for the rest. Two sets
@@ -47,7 +46,7 @@ local function breathe() -- lets the rest of the server run for a frame
 	task.wait()
 	task.desynchronize()
 	meet()
-	deadline = clock() + slice
+	deadline = clock() + st.slice
 end
 local comm = { id = id, count = count }
 function comm.swap(buf: buffer, r: { number })
@@ -104,7 +103,7 @@ end
 local function begin()
 	task.desynchronize()
 	meet()
-	deadline = clock() + slice
+	deadline = clock() + st.slice
 end
 
 -- job: { id, order, base?, conversation?, save?, tokens, after, max, temperature, topP, presence, seed, stop }
