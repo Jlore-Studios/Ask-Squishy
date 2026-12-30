@@ -91,12 +91,20 @@ function Tokenizer.head(self: Tokenizer): { number }
 	local ids = { self.special.im_start }
 	return self:encode("user\n", ids)
 end
-function Tokenizer.user(self: Tokenizer, text: string): { number } -- comes after head()
+-- short: 6 marks behind the question and not 9, for the same answers (81.2% of 69 questions right, with all 9 76.8%,
+-- give or take 5; tools/effort.py marks:least, 2026-12-29).
+function Tokenizer.user(self: Tokenizer, text: string, thinks: boolean?, short: boolean?): { number } -- comes after head()
 	local sp, ids = self.special, {}
 	self:encode(text, ids)
+	if short and not thinks then
+		table.insert(ids, sp.im_end); table.insert(ids, sp.im_start); self:encode("assistant\n", ids)
+		table.insert(ids, sp.think_end); return self:encode("\n\n", ids)
+	end
 	table.insert(ids, sp.im_end); self:encode("\n", ids)
 	table.insert(ids, sp.im_start); self:encode("assistant\n", ids)
-	table.insert(ids, sp.think); self:encode("\n\n", ids)
+	table.insert(ids, sp.think)
+	if thinks then return self:encode("\n", ids) end -- it goes on thinking from here
+	self:encode("\n\n", ids)
 	table.insert(ids, sp.think_end); self:encode("\n\n", ids)
 	return ids
 end

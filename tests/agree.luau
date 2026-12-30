@@ -4,7 +4,7 @@ local H = require("./harness"); local serde, fs, process = require("@lune/serde"
 local first, most = tonumber(process.args[1]) or 1, tonumber(process.args[2]) or 3
 local read = H.file(); local b, o = read(H.man.words.offset, 0); local d = buffer.create(H.man.words.bytes); buffer.copy(d, 0, b, o, H.man.words.bytes)
 local tok = H.Tokenizer.new(d, H.man.special)
-local answers = serde.decode("json", fs.readFile("build/ref/reference.json"))
+local answers = serde.decode("json", fs.readFile(H.build .. "/ref/reference.json"))
 local function run(math_)
 	local out = {}
 	H.math = math_

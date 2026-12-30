@@ -1,6 +1,6 @@
 local count = tonumber(require("@lune/process").args[1]) or 1; local steps = tonumber(require("@lune/process").args[2]) or 30
 local H = require("./harness"); local fs, serde = require("@lune/fs"), require("@lune/serde")
-local E = serde.decode("json", fs.readFile("build/ref/expect.json")); local ref = buffer.fromstring(fs.readFile("build/ref/logits.bin"))
+local E = serde.decode("json", fs.readFile(H.build .. "/ref/expect.json")); local ref = buffer.fromstring(fs.readFile(H.build .. "/ref/logits.bin"))
 local V, worst, same, t0 = H.man.vocab, 0, 0, os.clock()
 H.workers(count, H.file(), function(e, id)
 	if id == 1 then print(string.format("loaded in %.1f s", os.clock() - t0)) end

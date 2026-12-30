@@ -106,65 +106,134 @@ local function begin()
 	deadline = clock() + st.slice
 end
 
--- job: { id, order, base?, conversation?, save?, tokens, after, max, temperature, topP, presence, seed, stop }
-local function run(job: any)
-	local state
-	if job.conversation and states[job.conversation] and not job.fresh then
-		state = engine:copy(states[job.conversation]) -- a copy, so a question stopped halfway leaves no trace
-		state.todo = states[job.conversation].todo
-	else
-		state = if job.base then engine:copy(states[job.base]) else engine:state()
+-- What was read of a question that is still being typed. steady: up to the last whole word; whole: all of it but
+-- its last piece. Both hang on the memory they started from, and are only used for the same pieces in a row.
+type Ahead = { from: any, steady: { state: any, read: { number } }?, whole: { state: any, read: { number } }? }
+local aheads: { [string]: Ahead } = {}
+local function starts(list: { number }, with: { number }): boolean
+	if #with > #list then return false end
+	for i, t in with do if list[i] ~= t then return false end end
+	return true
+end
+local function rest(list: { number }, from: number): { number } return table.move(list, from + 1, #list, 1, {}) end
+-- the memory a question starts from, and everything it has to read
+local function origin(job: any): (any, { number })
+	local from = if job.conversation and states[job.conversation] and not job.fresh then states[job.conversation] elseif job.base then states[job.base] else nil
+	local tokens = table.clone(job.tokens)
+	if from and from.todo then tokens = table.move(tokens, 1, #tokens, #from.todo + 1, table.clone(from.todo)) end -- what the end of the last answer left to read
+	return from, tokens
+end
+-- job.peek: read what stands there already, as long as nobody asks anything. job.steady: how much of it won't change.
+local function peek(job: any)
+	local from, all = origin(job)
+	local a = aheads[job.conversation]
+	if not a or a.from ~= from then a = { from = from }; aheads[job.conversation] = a end
+	local steady = table.move(all, 1, #all - #job.tokens + job.steady, 1, {})
+	local s = a.steady
+	if not s or not starts(steady, s.read) then s = { state = if from then engine:copy(from) else engine:state(), read = {} }; a.steady = s end
+	local w = a.whole
+	if w and not starts(all, w.read) then w = nil; a.whole = nil end
+	local function halt(): boolean return st.asked ~= job.order or st.cancel == job.id end
+	begin()
+	local todo = rest(steady, #s.read)
+	local n = feed(s.state, todo, false, halt)
+	table.move(todo, 1, n, #s.read + 1, s.read)
+	local read = n
+	if n == #todo and job.whole then
+		if not w or #w.read < #s.read then w = { state = engine:copy(s.state), read = table.clone(s.read) }; a.whole = w end
+		local more = rest(all, #w.read)
+		more[#more] = nil -- the last one is read when it is really asked: that is where the answer comes from
+		n = feed(w.state, more, false, halt)
+		table.move(more, 1, n, #w.read + 1, w.read)
+		read += n
 	end
+	task.synchronize()
+	if id == 1 then out:Fire("done", { id = job.id, reason = "peeked", read = read, made = 0, reading = 0, writing = 0 }) end
+end
+
+-- job: { id, order, base?, conversation?, save?, tokens, after, max, temperature, topP, presence, seed, stop, think? }
+-- think: { room, temperature, stop, shut }: it may think first, but only so long; then `shut` is read and it answers.
+local function run(job: any)
+	if job.peek then peek(job); return end
+	local from, tokens = origin(job)
+	local all = #tokens
+	local state = nil :: any
+	local a = if job.conversation then aheads[job.conversation] else nil
+	if a and a.from == from then
+		for _, x in { a.whole or false, a.steady or false } :: { any } do
+			if not state and x and #x.read < #tokens and starts(tokens, x.read) then state, tokens = x.state, rest(tokens, #x.read) end
+		end
+	end
+	if job.conversation then aheads[job.conversation] = nil end
+	if not state then state = if from then engine:copy(from) else engine:state() end -- a copy, so a question stopped halfway leaves no trace
 	begin()
 	stopped = false
 	local t0 = clock()
-	local tokens = table.clone(job.tokens)
-	if state.todo then -- what the end of the last answer left to read
-		tokens = table.move(tokens, 1, #tokens, #state.todo + 1, table.clone(state.todo))
-		state.todo = nil
-	end
+	local ahead = all - #tokens
 	local through = feed(state, tokens, job.max > 0, function() return st.cancel == job.id end, true)
-	if through < #tokens then
+	local function over(what: string, made: number, reading: number, writing: number)
 		task.synchronize()
-		if id == 1 then out:Fire("done", { id = job.id, reason = "cancelled", read = through, made = 0, reading = clock() - t0, writing = 0 }) end
-		return
+		if id == 1 then out:Fire("done", { id = job.id, reason = what, read = through, ahead = ahead, made = made, reading = reading, writing = writing }) end
 	end
+	if through < #tokens then over("cancelled", 0, clock() - t0, 0); return end
 	local t1 = clock()
-	local made, seen, rng = 0, {}, Random.new(job.seed or 1)
-	local reason, pending = "length", nil :: number?
-	while made < job.max do
-		local best = engine:best(20, function(piece: number, score: number): number
-			return if seen[piece] then score - job.presence else score
-		end)
-		local pick = best[1][1]
-		if job.temperature > 0 then
-			local total, sum, top = 0, 0, best[1][2]
-			local p = table.create(#best, 0)
-			for i, b in best do p[i] = math.exp((b[2] - top) / job.temperature); total += p[i] end
-			local cut = 0
-			for i = 1, #p do cut += p[i]; if cut >= total * job.topP then total = cut; for j = #p, i + 1, -1 do p[j] = nil end break end end
-			local r = rng:NextNumber() * total
-			for i, v in p do sum += v; if r <= sum then pick = best[i][1]; break end end
-		end
-		made += 1
-		seen[pick] = true
-		pending = pick
-		if pick == job.stop or pick == job.stop2 then reason = "stop"; break end
-		if id == 1 then
-			local n = st.written + 1
-			local sum, few = 0, {} -- what it was choosing between: the likeliest three, and how sure it was
-			for _, b in best do sum += math.exp(b[2] - best[1][2]) end
-			for i = 1, math.min(3, #best) do few[i] = `{best[i][1]}:{math.round(math.exp(best[i][2] - best[1][2]) / sum * 100)}` end
-			st["p" .. n % 512] = table.concat(few, " ")
-			st["w" .. n % 512] = pick
-			st.written = n
-			st.pause = round + 1 -- show it on the next frame
-			if st.cancel == job.id then st.halt = made end
-		end
-		comm.swap(buffer.create(4), table.create(count * 2, 0))
-		if st.halt == made then reason = "cancelled"; break end
-		if made < job.max then engine:step(state, pick, true); pending = nil end
+	local rng = Random.new(job.seed or 1)
+	local function say(piece: number, few: { string }?)
+		local n = st.written + 1
+		st["p" .. n % 512] = if few then table.concat(few, " ") else ""
+		st["w" .. n % 512] = piece
+		st.written = n
+		st.pause = round + 1 -- show it on the next frame
 	end
+	local function write(max: number, temperature: number, stop: number, stop2: number?): (number, string, number?)
+		local made, seen = 0, {}
+		while made < max do
+			local best = engine:best(20, function(piece: number, score: number): number
+				return if seen[piece] then score - job.presence else score
+			end)
+			local pick = best[1][1]
+			if temperature > 0 then
+				local total, sum, top = 0, 0, best[1][2]
+				local p = table.create(#best, 0)
+				for i, b in best do p[i] = math.exp((b[2] - top) / temperature); total += p[i] end
+				local cut = 0
+				for i = 1, #p do cut += p[i]; if cut >= total * job.topP then total = cut; for j = #p, i + 1, -1 do p[j] = nil end break end end
+				local r = rng:NextNumber() * total
+				for i, v in p do sum += v; if r <= sum then pick = best[i][1]; break end end
+			end
+			made += 1
+			seen[pick] = true
+			if pick == stop or pick == stop2 then return made, "stop", pick end
+			if id == 1 then
+				local sum, few = 0, {} -- what it was choosing between: the likeliest three, and how sure it was
+				for _, b in best do sum += math.exp(b[2] - best[1][2]) end
+				for i = 1, math.min(3, #best) do few[i] = `{best[i][1]}:{math.round(math.exp(best[i][2] - best[1][2]) / sum * 100)}` end
+				say(pick, few)
+				if st.cancel == job.id then st.halt = made end
+			end
+			comm.swap(buffer.create(4), table.create(count * 2, 0))
+			if st.halt == made then return made, "cancelled", pick end
+			if made < max then engine:step(state, pick, true) else return made, "length", pick end
+		end
+		return made, "length", nil
+	end
+	local thought = 0
+	if job.think then
+		local n, why, last = write(job.think.room, job.think.temperature, job.think.stop)
+		thought = n
+		if why == "cancelled" then -- the chat goes on as if it had not been asked
+			meet()
+			if id == 1 then st.halt = 0 end
+			over("cancelled", n, t1 - t0, clock() - t1)
+			return
+		end
+		local shut = table.clone(job.think.shut)
+		if why == "length" then table.insert(shut, 1, job.think.line); if last then table.insert(shut, 1, last) end end
+		feed(state, shut, true)
+		thought += #shut - 1
+		if id == 1 then say(job.think.stop) end -- from here on it is the answer
+	end
+	local made, reason, pending = write(job.max, job.temperature, job.stop, job.stop2)
 	local t2 = clock()
 	local todo = table.clone(job.after) -- the start of the next question, whatever it will be
 	if pending ~= job.stop then table.insert(todo, 1, job.stop) end
@@ -176,7 +245,7 @@ local function run(job: any)
 	if id == 1 then st.halt = 0 end
 	task.synchronize()
 	if id == 1 then
-		out:Fire("done", { id = job.id, reason = reason, read = #tokens, made = made, reading = t1 - t0, writing = t2 - t1, position = state.pos + #todo })
+		out:Fire("done", { id = job.id, reason = reason, read = through, ahead = ahead, made = made + thought, thought = thought, reading = t1 - t0, writing = t2 - t1, position = state.pos + #todo })
 	end
 	if job.conversation then -- nobody else waits: read that start now, so the next answer comes sooner
 		begin()
@@ -212,5 +281,5 @@ actor:BindToMessage("warm", function(head: { number }) guard("warm", function()
 	out:Fire("warm", { worker = id })
 end) end)
 actor:BindToMessage("job", function(job) guard("job", run, job) end)
-actor:BindToMessage("forget", function(name) states[name] = nil end)
+actor:BindToMessage("forget", function(name) states[name] = nil; aheads[name] = nil end)
 out:Fire("ready", { worker = id })

@@ -139,7 +139,7 @@ function Engine.state(self: any): any
 			s.keys[i], s.values[i] = {}, {}
 			for kv = 0, 1 do
 				if fLo < (kv + 1) * 4 and fHi > kv * 4 then
-					s.keys[i][kv + 1], s.values[i][kv + 1] = buffer.create(64 * 1056), buffer.create(64 * 1056)
+					s.keys[i][kv + 1], s.values[i][kv + 1] = {}, {} -- 256 numbers for each word-piece, as 86 vectors in two tables: 64 and 22 (anything over 64 costs 256)
 				end
 			end
 		end
@@ -147,11 +147,6 @@ function Engine.state(self: any): any
 	return s
 end
 
-local function clone(b: buffer): buffer
-	local n = buffer.create(buffer.len(b))
-	buffer.copy(n, 0, b)
-	return n
-end
 function Engine.copy(_self: any, s: any): any
 	local n = { pos = s.pos, conv = {}, mem = {}, keys = {}, values = {} } :: any
 	for i, t in s.conv do n.conv[i] = { table.clone(t[1]), table.clone(t[2]), table.clone(t[3]) } end
@@ -162,7 +157,7 @@ function Engine.copy(_self: any, s: any): any
 	end
 	for i, t in s.keys do
 		n.keys[i], n.values[i] = {}, {}
-		for kv, b in t do n.keys[i][kv], n.values[i][kv] = clone(b), clone(s.values[i][kv]) end
+		for kv, list in t do n.keys[i][kv], n.values[i][kv] = table.clone(list), table.clone(s.values[i][kv]) end -- the tables in them never change
 	end
 	return n
 end
@@ -198,14 +193,19 @@ function Engine.restore(self: any, read: (number, number) -> (buffer, number), s
 			for kv in s.keys[i] do
 				for _, which in { "K", "V" } do
 					local set = if which == "K" then s.keys[i] else s.values[i]
-					local n = 64
-					while n < saved.pos + 1 do n *= 2 end
-					local out = buffer.create(n * 1056)
+					local out = table.create(saved.pos * 2 + 128)
 					local q, qo = read(from[which].q + (kv - 1) * saved.pos * 512, saved.pos * 512)
 					local k, ko = read(from[which].s + (kv - 1) * saved.pos * 4, saved.pos * 4)
 					for t = 0, saved.pos - 1 do
 						local scale = buffer.readf32(k, ko + t * 4)
-						for c = 0, 255 do buffer.writef32(out, t * 1056 + c * 4, buffer.readi16(q, qo + (t * 256 + c) * 2) * scale) end
+						local row, more, o = table.create(64, ZERO), table.create(22, ZERO), qo + t * 512
+						for j = 1, 85 do
+							local v = vector.create(buffer.readi16(q, o), buffer.readi16(q, o + 2), buffer.readi16(q, o + 4)) * scale
+							if j <= 64 then row[j] = v else more[j - 64] = v end
+							o += 6
+						end
+						more[22] = vector.create(buffer.readi16(q, o) * scale, 0, 0)
+						out[t * 2 + 1], out[t * 2 + 2] = row, more
 					end
 					set[kv] = out
 				end
@@ -341,41 +341,41 @@ local function rms(b: buffer, at: number, w: buffer)
 	for o = 0, 1020, 4 do buffer.writef32(b, at + o, buffer.readf32(b, at + o) * k * (1 + buffer.readf32(w, o))) end
 end
 
-local ROW = 1056 -- one stored key or value: 256 numbers padded to 88 vectors
-local function attend(q: { vector }, K: buffer, V: buffer, n: number, out: { vector })
-	local score, top = table.create(n, 0), -math.huge
-	for t = 1, n do
-		local o, a = (t - 1) * ROW, ZERO
-		for j = 1, 88, 4 do
-			a += buffer.readvectorf32x3(K, o) * q[j] + buffer.readvectorf32x3(K, o + 12) * q[j + 1] + buffer.readvectorf32x3(K, o + 24) * q[j + 2] + buffer.readvectorf32x3(K, o + 36) * q[j + 3]
-			o += 48
+-- What q remembers: the values, added up by how well their keys fit. Columns has the same, written out.
+local function attend(q: { vector }, K: { { vector } }, V: { { vector } }, out: { vector })
+	local score, top, total = table.create(#K // 2, 0), -math.huge, 0
+	for t = 1, #K // 2 do
+		local a: vector = ZERO
+		for j, v: vector in K[t * 2 - 1] do a += v * q[j] end
+		for j, v: vector in K[t * 2] do a += v * q[j + 64] end
+		score[t] = (a.x + a.y + a.z) / 16
+		top = math.max(top, score[t])
+	end
+	for t, s in score do score[t] = exp(s - top); total += score[t] end
+	for j = 1, 86 do out[j] = ZERO end
+	for t, e in score do
+		if e > 1e-6 then
+			local w = e / total
+			for j, v: vector in V[t * 2 - 1] do out[j] += v * w end
+			for j, v: vector in V[t * 2] do out[j + 64] += v * w end
 		end
-		local s = (a.x + a.y + a.z) / 16
-		score[t] = s
-		if s > top then top = s end
-	end
-	local total, used, weight = 0, {}, {}
-	for t = 1, n do
-		local e = exp(score[t] - top)
-		total += e
-		if e > 1e-6 then table.insert(used, (t - 1) * ROW); table.insert(weight, e) end
-	end
-	local k = 1 / total
-	for j = 1, 88 do
-		local a, jo = ZERO, j * 12 - 12
-		for u, o in used do a += buffer.readvectorf32x3(V, o + jo) * weight[u] end
-		out[j] = a * k
 	end
 end
 
-local function store(b: buffer, pos: number, src: buffer, at: number): buffer
-	if (pos + 1) * ROW > buffer.len(b) then
-		local n = buffer.create(buffer.len(b) * 2)
-		buffer.copy(n, 0, b)
-		b = n
-	end
-	buffer.copy(b, pos * ROW, src, at, 1024)
-	return b
+-- 256 numbers of b as 86 vectors, the last one padded.
+local function vectors(b: buffer, at: number): { vector }
+	local t = table.create(86, ZERO)
+	for j = 1, 85 do t[j] = buffer.readvectorf32x3(b, at); at += 12 end
+	t[86] = vector.create(buffer.readf32(b, at), 0, 0)
+	return t
+end
+
+local function keep(list: { { vector } }, pos: number, b: buffer, at: number) -- the same in two tables
+	local row, more = table.create(64, ZERO), table.create(22, ZERO)
+	for j = 1, 64 do row[j] = buffer.readvectorf32x3(b, at); at += 12 end
+	for j = 1, 21 do more[j] = buffer.readvectorf32x3(b, at); at += 12 end
+	more[22] = vector.create(buffer.readf32(b, at), 0, 0)
+	list[pos * 2 + 1], list[pos * 2 + 2] = row, more
 end
 
 local function full(self: any, l: any, i: number, state: any, only: boolean) -- only: just remember this word-piece
@@ -392,20 +392,17 @@ local function full(self: any, l: any, i: number, state: any, only: boolean) -- 
 		local ko, vo = 4104 * 4 + (kv - 1) * 1024, 4620 * 4 + (kv - 1) * 1024
 		rms(b, ko, l.kn)
 		rotate(b, ko, pos, self.inv)
-		state.keys[i][kv] = store(K, pos, b, ko)
-		state.values[i][kv] = store(state.values[i][kv], pos, b, vo)
+		keep(K, pos, b, ko); keep(state.values[i][kv], pos, b, vo)
 	end
 	if only then return end
 	local lo, hi = share(8, comm.id, comm.count)
-	local q, r = table.create(88, ZERO), table.create(88, ZERO)
+	local r, look = table.create(86, ZERO), Kernel.attend or attend
 	for head = lo, hi - 1 do
 		local at = head * 2048
 		rms(b, at, l.qn)
 		rotate(b, at, pos, self.inv)
-		for j = 1, 85 do q[j] = buffer.readvectorf32x3(b, at + j * 12 - 12) end
-		q[86] = vector.create(buffer.readf32(b, at + 1020), 0, 0)
 		local kv = head // 4 + 1
-		attend(q, state.keys[i][kv], state.values[i][kv], pos + 1, r)
+		look(vectors(b, at), state.keys[i][kv], state.values[i][kv], r)
 		for c = 0, 255 do
 			local v: vector, lane = r[c // 3 + 1], c % 3
 			local n = if lane == 0 then v.x elseif lane == 1 then v.y else v.z

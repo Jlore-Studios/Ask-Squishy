@@ -61,7 +61,16 @@ with test data, two runs each, before the change was published:
 | 256 MB | 3.68 and 3.56 | 2.65 and 2.70 |
 
 So about a quarter less time multiplying. In Studio a word-piece takes 0.59 to 0.73 s with the small tables (0.75 to
-0.91 s in a later run, with other programs open); the times in the first table are from before. With the whole model on a live server it has not been measured yet.
+0.91 s in a later run, with other programs open); the times in the first table are from before. With the whole model a live server took
+1.13 to 1.31 s a word-piece on 2026-12-29 (before: 1.58 to 1.78 s).
+
+**2026-12-29: tables of exactly 64 vectors, read with `table.unpack`.** Outside Roblox this loop is 1.25 times as fast. In
+Studio, old and new taking turns 14 times (`tests/Race.server.luau`), it is 1.04 times as fast (0.99 to 1.14). On one live
+server it took 0.76 to 0.90 s a word-piece (four answers, 2026-12-29). Servers differ, so not all of that is the loop. It needs 40% less memory: Roblox gives a table of up to 1,024 bytes what it needs, and anything larger 4,096.
+
+**Fewer fixed marks (2026-12-29).** Behind every question the model expects 9 marks (`<|im_end|>`, a new line and so on), each as
+slow as a word. 6 of them do: 81.2% of 69 questions right against 76.8% with all 9 (give or take 5 points), and 15% fewer
+word-pieces for the same answer. This is fewer words, not a faster engine.
 
 A server checks at the start which loop is faster there and takes that one, so `Kernel` returns by itself
 when Roblox turns machine code back on.

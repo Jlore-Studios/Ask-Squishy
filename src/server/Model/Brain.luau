@@ -72,7 +72,9 @@ end
 local function send(job: any): any
 	local c = job.conversation and conversations[job.conversation]
 	job.fresh = not c or c.base ~= job.base or c.position > man.states[job.base].pos + 700
-	job.tokens = tok:user(job.text)
+	job.tokens = tok:user(job.text, job.room ~= nil, job.base == "chat")
+	if job.peek then job.steady = #tok:encode(job.text:match("^(.*%S)%s") or "") end -- all but the word that is being typed
+	if job.room then job.think = { room = job.room, temperature = 0.6, stop = man.special.think_end, shut = { man.special.think_end, tok:encode("\n\n")[1] }, line = tok:encode("\n")[1] } end
 	if job.begin then tok:encode(job.begin, job.tokens) end -- the answer's first words; r.text goes on from there
 	job.after = tok:head()
 	table.move(job.after, 1, #job.after, 2)
@@ -84,6 +86,7 @@ local function send(job: any): any
 	job.seed = job.seed or math.random(1, 1e9)
 	events.done = nil
 	local shown, ids, at = st.written, {}, -1
+	local thinking, thoughts = job.room ~= nil, 0
 	st.at = -1
 	for _, a in actors do a:SendMessage("job", job) end
 	while not events.done and not events.failed do
@@ -93,7 +96,12 @@ local function send(job: any): any
 		end
 		while shown < st.written do
 			shown += 1
-			table.insert(ids, st["w" .. shown % 512])
+			local new = st["w" .. shown % 512]
+			if thinking then -- its thoughts are only counted
+				if new == man.special.think_end then thinking = false else thoughts += 1; if job.onThink then task.spawn(job.onThink, thoughts, job.room) end end
+				continue
+			end
+			table.insert(ids, new)
 			local picks = {}
 			for piece, sure in (st["p" .. shown % 512] or ""):gmatch("(%d+):(%d+)") do table.insert(picks, { tok:decode({ tonumber(piece) }), tonumber(sure), tonumber(piece) == ids[#ids] }) end
 			if job.onText then task.spawn(job.onText, tok:decode(ids), picks) end
@@ -103,9 +111,22 @@ local function send(job: any): any
 	end
 	if events.failed then return { reason = "failed", text = "" } end
 	local r = events.done[1]
-	while shown < st.written do shown += 1; table.insert(ids, st["w" .. shown % 512]) end
+	while shown < st.written do
+		shown += 1
+		local new = st["w" .. shown % 512]
+		if thinking then thinking = new ~= man.special.think_end else table.insert(ids, new) end
+	end
 	r.text, r.waits = tok:decode(ids), st.waits
 	return r
+end
+
+-- Somebody is still typing: what stands there can be read already, while nobody else needs the model. Nothing is
+-- written from it, and it is only used when the question that is really asked begins with the same words.
+local peeks: { [string]: any } = {}
+function Brain.peek(a: { conversation: string, base: string, text: string, whole: boolean?, room: number?, onDone: ((any) -> ())? })
+	local job = table.clone(a) :: any
+	job.peek, job.max = true, 0
+	peeks[a.conversation] = job
 end
 
 -- Questions nobody waits for any more leave the queue at once, also while it still loads.
@@ -158,6 +179,13 @@ function Brain.start(options: { weights: Folder, workers: number, slice: number,
 				if job.conversation and r.position then conversations[job.conversation] = { base = job.base, position = r.position } end
 				task.spawn(job.onDone, r)
 				if r.reason == "failed" then Brain.sleep("Asleep (it stopped)") end
+			elseif next(peeks) then
+				local name, look = next(peeks)
+				peeks[name :: string] = nil
+				look.order = asked
+				local r = send(look)
+				if look.onDone then task.spawn(look.onDone, r) end
+				if r.reason == "failed" then Brain.sleep("Asleep (it stopped)") end
 			else
 				task.wait()
 			end
@@ -166,21 +194,26 @@ function Brain.start(options: { weights: Folder, workers: number, slice: number,
 	return true
 end
 
-export type Ask = { base: string, text: string, conversation: string?, max: number, temperature: number?, topP: number?, presence: number?, seed: number?, onText: ((string, { any }) -> ())?, onRead: ((number, number, string) -> ())?, onStart: (() -> ())?, onDone: (any) -> (), cancelled: (() -> boolean)? }
+export type Ask = { base: string, text: string, conversation: string?, max: number, temperature: number?, topP: number?, presence: number?, seed: number?, onText: ((string, { any }) -> ())?, onRead: ((number, number, string) -> ())?, onStart: (() -> ())?, onDone: (any) -> (), cancelled: (() -> boolean)?, room: number?, onThink: ((number, number) -> ())?, first: boolean? } -- room: it may think that many word-pieces before it answers
 -- Puts a question in the queue, also before the model is awake; returns how many are ahead of it.
 function Brain.ask(a: Ask): number
 	local job = table.clone(a) :: any
-	table.insert(waiting, job)
+	if job.first then -- pays to be answered next
+		local at = 1
+		while waiting[at] and waiting[at].first do at += 1 end
+		table.insert(waiting, at, job)
+	else table.insert(waiting, job) end
+	if job.conversation then peeks[job.conversation] = nil end
 	asked += 1
 	job.order = asked
 	if st then st.asked = asked end
-	return #waiting - 1 + (if current then 1 else 0)
+	return (table.find(waiting, job) or 1) - 1 + (if current then 1 else 0)
 end
 function Brain.waiting(): number return #waiting end
 function Brain.busy(): boolean return current ~= nil end
 function Brain.count(text: string): number return #tok:encode(text) end
 function Brain.forget(name: string)
-	conversations[name] = nil
+	conversations[name], peeks[name] = nil, nil
 	for _, a in actors do a:SendMessage("forget", name) end
 end
 return Brain

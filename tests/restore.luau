@@ -1,10 +1,10 @@
 -- Does the stored memory give the same answers as reading the instructions afresh?
 local which = require("@lune/process").args[1] or "chat"
 local H = require("./harness"); local serde, fs = require("@lune/serde"), require("@lune/fs")
-local P = serde.decode("json", fs.readFile("build/ref/prompts.json"))[which]
+local P = serde.decode("json", fs.readFile(H.build .. "/ref/prompts.json"))[which]
 local saved = H.man.states[which]
 H.workers(1, H.file(), function(e, id)
-	local d = buffer.fromstring(fs.readFile("build/model/squishy.bin"))
+	local d = buffer.fromstring(fs.readFile(H.build .. "/model/squishy.bin"))
 	local t = os.clock()
 	e.exact = table.find(require("@lune/process").args, "exact") ~= nil
 	local s = e:restore(function(o, n) return d, o end, saved, function() end)
